@@ -16,7 +16,7 @@ set -eu
 # the template is looked for beside the file itself.
 case $0 in
     */*) self=$0 ;;
-    *) self=$(command -v "$0") ;;
+    *) self=$(command -v "$0") || self=$0 ;;  # run as "sh md2hwpx-standalone.sh": in the current folder
 esac
 while [ -L "$self" ]; do
     target=$(readlink "$self") || break
@@ -35,8 +35,10 @@ die() {
     exit 1
 }
 
-# Before anything is resolved through the image: a missing tag then reads as a missing tag.
-docker image inspect "$image" >/dev/null 2>&1 ||
+# Before anything is resolved through the image: a missing tag then reads as a missing tag. What docker
+# itself says is shown: it may be the daemon that is not there, not the image.
+command -v docker >/dev/null 2>&1 || die "docker not found"
+docker image inspect "$image" >/dev/null ||
     die "docker image not found: $image
     Build it (build-images.sh) or name another with MD2HWPX_IMAGE."
 

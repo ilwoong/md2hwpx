@@ -239,6 +239,13 @@ def column_problems(markdown: str) -> list[tuple[int, str]]:
     ]
 
 
+def unclosed_comments(markdown: str) -> list[int]:
+    """The line number of each comment block no "-->" closes, in line order: it goes on to the end of what
+    holds it (the document, or its list item or quote), and nothing of that is converted."""
+    env = _parsed(_blank_front_matter(markdown))[1]
+    return sorted(line + 1 for line in env.get("unclosed_comments", []))
+
+
 def marker_problems(markdown: str) -> list[tuple[int, str, str]]:
     """(line number, marker, why) of each "<!-- @hwpx ... -->" comment marker left out, in line order: "marker"
     names it ("@hwpx 명령 인자"), "why" is a Korean clause (see parser._markers)."""
@@ -247,9 +254,10 @@ def marker_problems(markdown: str) -> list[tuple[int, str, str]]:
 
 
 def read_text(md_path: Path) -> str:
-    """The text of *md_path*. Raises ConversionError if it is not UTF-8 (a file saved as CP949, say)."""
+    """The text of *md_path*, without the byte order mark some editors start a UTF-8 file with. Raises
+    ConversionError if it is not UTF-8 (a file saved as CP949, say)."""
     try:
-        return md_path.read_text(encoding="utf-8")
+        return md_path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         raise ConversionError(f"{md_path}: UTF-8 로 저장한 파일이 아닙니다") from None
 

@@ -1,10 +1,12 @@
+import os
 import shutil
+import zipfile
 
 import pytest
 from hwpx import HwpxDocument
 
 from helpers import _text
-from md2hwpx.cli import main
+from md2hwpx.cli import input_files, main
 from md2hwpx.convert import DEFAULT_TEMPLATE as TEMPLATE
 
 needs_mmdc = pytest.mark.skipif(shutil.which("mmdc") is None, reason="mmdc not installed")
@@ -204,6 +206,56 @@ def test_cli_reports_missing_files(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "doc.hwpx").exists()
 
 
+def test_cli_reports_a_template_that_is_a_zip_but_not_hwpx(tmp_path, capsys):
+    md = tmp_path / "doc.md"
+    md.write_text("본문\n", encoding="utf-8")
+    template = tmp_path / "other.zip"
+    with zipfile.ZipFile(template, "w") as archive:
+        archive.writestr("word/document.xml", "<w/>")
+
+    assert main([str(md), "-t", str(template), "-o", str(tmp_path / "doc.hwpx")]) == 1
+
+    assert capsys.readouterr().err.startswith("md2hwpx: ")
+    assert not (tmp_path / "doc.hwpx").exists()
+
+
+def test_cli_reports_an_output_folder_that_is_not_there(tmp_path, capsys):
+    md = tmp_path / "doc.md"
+    md.write_text("본문\n", encoding="utf-8")
+    missing = tmp_path / "nodir"
+
+    assert main([str(md), "-t", str(TEMPLATE), "-o", str(missing / "doc.hwpx")]) == 1
+
+    # The folder is what is named, not a temporary file the saving would have made in it.
+    assert capsys.readouterr().err == f"md2hwpx: [Errno 2] No such file or directory: '{missing}'\n"
+    assert not missing.exists()
+
+
+def test_cli_does_not_take_a_shortened_option(tmp_path, capsys):
+    md = tmp_path / "doc.md"
+    md.write_text("본문\n", encoding="utf-8")
+
+    # md2hwpx.sh and md2hwpx-standalone.sh read the paths off the options as they are written in full.
+    with pytest.raises(SystemExit) as exit:
+        main([str(md), "-t", str(TEMPLATE), "--out", str(tmp_path / "doc.hwpx")])
+
+    assert exit.value.code == 2
+    assert not (tmp_path / "doc.hwpx").exists()
+
+
+def test_cli_output_is_readable_as_the_umask_allows(tmp_path):
+    md = tmp_path / "doc.md"
+    md.write_text("본문\n", encoding="utf-8")
+    out = tmp_path / "doc.hwpx"
+    before = os.umask(0o022)
+    try:
+        assert main([str(md), "-t", str(TEMPLATE), "-o", str(out)]) == 0
+    finally:
+        os.umask(before)
+
+    assert out.stat().st_mode & 0o777 == 0o644
+
+
 def test_cli_folder_input_with_different_caption_numbering(tmp_path, capsys):
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -375,6 +427,20 @@ def test_cli_warns_about_lines_that_look_like_markers(tmp_path, monkeypatch, cap
     assert "[새 번호 쪽 페이지]" in text and "[빈 줄 11]" in text
 
 
+def test_cli_warns_about_a_comment_nothing_closes(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    md = tmp_path / "doc.md"
+    md.write_text("---\nk: v\n---\n앞\n\n<!-- 닫는 것을 잊음 ->\n\n# 사라진 장\n\n사라진 문단\n", encoding="utf-8")
+
+    assert main([str(md), "-t", str(TEMPLATE)]) == 0
+
+    assert capsys.readouterr().err.splitlines() == [
+        f"md2hwpx: 경고: {md}:6: 주석(<!--)을 닫는 --> 가 없어 그 뒤를 넣지 않았습니다",
+    ]
+    text = _text(HwpxDocument.open(tmp_path / "doc.hwpx").sections[-1].element)
+    assert "앞" in text and "사라진" not in text
+
+
 def test_cli_warns_about_marker_lines_going_away(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     md = tmp_path / "doc.md"
@@ -406,6 +472,27 @@ def test_cli_warns_about_marker_lines_going_away(tmp_path, monkeypatch, capsys):
     ]
     text = _text(HwpxDocument.open(tmp_path / "doc.hwpx").sections[-1].element)
     assert "[새 번호 쪽 표]" not in text and "이 면은 여백" in text
+
+
+def test_cli_reads_past_a_byte_order_mark(tmp_path, capsys):
+    md = tmp_path / "doc.md"
+    md.write_bytes("\ufeff<!-- @hwpx 차례 -->\n\n# 제목\n".encode("utf-8"))  # as Windows editors save UTF-8
+    out = tmp_path / "doc.hwpx"
+
+    assert main([str(md), "-t", str(TEMPLATE), "-o", str(out)]) == 0
+
+    # The first line is read as what it is, by the conversion and by the warnings.
+    assert capsys.readouterr().err == ""
+    assert [p.text for p in HwpxDocument.open(out).paragraphs[1:]][0] == "차례"
+
+
+def test_cli_orders_names_with_digits_that_are_no_numbers(tmp_path):
+    for name in ("²1.md", "①.md", "2.md", "10.md"):
+        (tmp_path / name).write_text("본문\n", encoding="utf-8")
+
+    names = [f.name for f in input_files(tmp_path)]
+
+    assert names.index("2.md") < names.index("10.md") and len(names) == 4
 
 
 def test_cli_reports_a_file_that_is_not_utf8(tmp_path, capsys):

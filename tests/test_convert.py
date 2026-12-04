@@ -11,7 +11,7 @@ from helpers import (
 )
 from md2hwpx.convert import DEFAULT_TEMPLATE as TEMPLATE
 from md2hwpx.convert import convert, paragraph_styles
-from md2hwpx.source import unknown_styles
+from md2hwpx.source import unclosed_comments, unknown_styles
 
 
 def test_convert(tmp_path):
@@ -695,3 +695,47 @@ def test_convert_drops_html_comments(tmp_path):
         "",
     ]
     assert [t.cell(0, 0).text for t in doc.tables.all] == ["<!-- 코드블록 -->", "<!-- 들여쓴 코드 -->"]
+
+
+def test_unclosed_comments_say_where():
+    # CommonMark: a comment block no "-->" closes goes on to the end of what holds it, the document or a list item.
+    text = (
+        "---\ntitle: x\n---\n<!-- 닫음 -->\n\n<!-- 여러 줄\n닫음 --> 뒤\n\n- 항목\n\n  <!-- 항목 안\n\n  사라짐\n\n"
+        "> <!-- 인용 안\n\n`<!--`\n\n```\n<!--\n```\n\n문장 안 <!-- 은 글자\n\n<!-- 끝까지\n\n사라짐 -- >\n"
+    )
+    assert unclosed_comments(text) == [11, 15, 25]
+    assert unclosed_comments("가\n\n<!--") == [3]
+    assert unclosed_comments("<!-- 가\n\n나 -->") == []
+
+
+def test_convert_drops_a_comment_with_a_blank_line_in_a_list_item(tmp_path):
+    md = tmp_path / "comments.md"
+    md.write_text("- 항목\n\n  <!--\n  지운 문단 하나\n\n  지운 문단 둘\n  -->\n\n  남는 문단\n", encoding="utf-8")
+    out = tmp_path / "comments.hwpx"
+
+    convert(md, TEMPLATE, out)
+
+    assert [p.text for p in HwpxDocument.open(out).paragraphs[1:]] == ["항목", "남는 문단"]
+
+
+def test_convert_spaces_before_a_comment_at_a_lines_end_break_no_line(tmp_path):
+    md = tmp_path / "comments.md"
+    md.write_text("앞  <!-- 주석 -->\n뒤\n", encoding="utf-8")  # the line ends in the comment, not in two spaces
+    out = tmp_path / "comments.hwpx"
+
+    convert(md, TEMPLATE, out)
+
+    assert [p.text for p in HwpxDocument.open(out).paragraphs[1:]] == ["앞 뒤"]
+
+
+def test_convert_line_break_inside_a_link_breaks_the_line(tmp_path):
+    md = tmp_path / "link.md"
+    md.write_text("[첫 줄\\\n둘째 줄](https://example.com)\n", encoding="utf-8")
+    out = tmp_path / "link.hwpx"
+
+    convert(md, TEMPLATE, out)
+
+    [paragraph] = HwpxDocument.open(out).paragraphs[1:]
+    # Each line of the link text is a link to the URL, with the break between them.
+    assert paragraph.text == "첫 줄\n둘째 줄" and len(list(paragraph.element.iter(f"{HP}lineBreak"))) == 1
+    assert [link["url"] for link in paragraph.hyperlinks] == ["https://example.com"] * 2

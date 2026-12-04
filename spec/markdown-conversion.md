@@ -67,6 +67,7 @@ Markdown 파싱에는 [markdown-it-py](https://github.com/executablebooks/markdo
 | `차례 1` ~ `차례 3` | 제목 차례의 항목 문단, 헤딩 수준마다 하나 (스타일의 여백·글자 모양 그대로, [차례](#차례)). 수준마다 따로 찾는다 | 그 수준의 항목은 `바탕글` |
 
 템플릿의 기존 문단(첫 문단의 구역 설정 포함)은 그대로 두고, 그 뒤에 변환 결과를 추가한다.
+구역이 둘 이상인 템플릿은 마지막 구역의 끝에 추가하며, 그런 템플릿에는 차례를 넣을 수 없다 ([차례](#차례)).
 
 내장 템플릿(`src/md2hwpx/template.hwpx`)은 `개요 1` 의 문단 모양에 "문단 앞에서 항상 쪽 나눔"
 (`hh:breakSetting pageBreakBefore="1"`)을 켜 두어, 수준 1 헤딩(장)이 새 쪽에서 시작한다. `개요 2` 이하는 켜지 않는다.
@@ -126,9 +127,12 @@ Markdown 은 [markdown-it-py](https://github.com/executablebooks/markdown-it-py)
   `mdit-py-plugins` 의 `attrs_plugin` 은 쓰지 않는다: djot 문법이라 `%` 를 주석으로 읽어 `{width=50%}` 를 받지 못한다.
 - `html` 옵션은 끈다: 원시 HTML 은 글자 그대로 들어간다.
 - HTML 주석은 이 프로젝트의 블록·인라인 규칙이 읽고 버린다 (HWPX 에 나오지 않는다).
-  - 블록: `<!--` 로 시작하는 줄부터 `-->` 가 있는 줄까지 (CommonMark HTML 블록 2번 종류: 그 줄의 나머지도 함께 버린다). 문단을 끊을 수 있다.
+  - 블록: `<!--` 로 시작하는 줄부터 `-->` 가 있는 줄까지 (CommonMark HTML 블록 2번 종류: 그 줄의 나머지도 함께 버린다). 문단을 끊을 수 있다. 목록 항목 안에서도 빈 줄을 넘어 `-->` 까지다.
+    닫는 `-->` 가 없으면 주석을 담은 것(문서, 또는 목록 항목·인용문)의 끝까지가 주석이다 (CommonMark 와 같다). 그 뒤는
+    HWPX 에 나오지 않으므로 경고한다 ([명령줄](#명령줄-md2hwpxcli)): `<입력 파일>:<줄>: 주석(<!--)을 닫는 --> 가 없어 그 뒤를 넣지 않았습니다`.
+    줄은 `<!--` 의 줄이다. 구현: 블록 규칙이 `env["unclosed_comments"]` 에 줄을 남기고 `source.unclosed_comments` 가 읽는다.
   - 인라인: 문단·헤딩·표 칸 안의 `<!-- ... -->` (여러 줄 가능). 주석 앞뒤 공백은 하나로 합치고, 끝에 남는 공백은 지운다. 맨 앞 주석 뒤의 공백도 남지 않는다 (문단·헤딩·표 칸은 앞뒤 공백을 지운다).
-    여러 줄 주석은 아무것도 쓰지 않는 `html_comment` 토큰으로 남겨, 경고의 줄 번호가 주석이 차지한 줄을 센다.
+    여러 줄 주석은 아무것도 쓰지 않는 `html_comment` 토큰으로 남겨, 경고의 줄 번호가 주석이 차지한 줄을 센다. 줄 끝의 주석 앞에 남는 공백도 지운다 (두 칸이어도 강제 줄바꿈이 아니다).
   - 코드블록·들여쓴 코드·코드 스팬 안의 주석은 글자 그대로 남는다.
   - 예외: 블록 주석 `<!-- [cols: 30%, 70%] -->` 는 바로 다음 블록이 표이면 그 표의 열 너비가 된다 ([표](#표-gfm) 의 [열 너비 지정](#열-너비-지정)).
     파싱 단계(core 규칙)에서 표에 붙이고 주석은 없앤다. 그래서 앞의 캡션 줄은 표를 다음 블록으로 읽는다.
@@ -206,6 +210,7 @@ Markdown 은 [markdown-it-py](https://github.com/executablebooks/markdown-it-py)
 
 - 서식은 겹칠 수 있다 (`***a** b*` → `a` 는 굵게 + 기울임, ` b` 는 기울임).
 - 링크 텍스트 안의 서식도 적용하며, 서식이 다른 조각마다 같은 URL 의 하이퍼링크 필드를 만든다.
+  링크 텍스트 안의 강제 줄바꿈은 줄마다 하이퍼링크 필드를 만들고 그 사이에 줄바꿈(`lineBreak`)을 넣는다.
 
 ### 목록
 
@@ -268,6 +273,7 @@ Markdown 은 [markdown-it-py](https://github.com/executablebooks/markdown-it-py)
   - 토큰마다 글자 조각(run)을 나누고, Pygments `default` 스타일의 글자색·굵게·기울임을 적용한다.
     배경색·밑줄은 적용하지 않는다.
   - 여러 줄에 걸친 토큰(예: 여러 줄 문자열)은 줄마다 같은 서식으로 나눈다.
+  - 렉서가 코드를 쓴 그대로 돌려주지 않으면(`robotframework` 는 탭을 공백 둘로 바꾼다) 강조하지 않고 쓴 그대로 넣는다.
 
 ### 표 (GFM)
 
@@ -686,7 +692,11 @@ Markdown 뷰어(GitHub·GitLab·Gitea·VS Code)는 주석을 보이지 않으므
     (`1. 서론` 이 아니라 개요 번호를 붙인 `제1장 서론`). 한/글에서 제목을 손으로 고쳐 저장할 수는 있다
     (차례를 새로 고친 뒤에도 남는지는 확인하지 못했다).
 - 수준 3 이하의 헤딩이 하나도 없으면 차례를 넣지 않는다. `차례 표` 처럼 표·그림 차례만 적어도 그렇다.
+  넣지 않은 차례 앞에 적은 쪽 나누기·번호 새로 시작·쪽 감추기는 그 자리의 다음 문단이 받는다.
   제목 차례를 스타일로 모으면 "헤딩" 대신 [모으는 방식](#제목-차례를-모으는-방식) 이 모으는 문단으로 센다.
+- 구역이 둘 이상인 템플릿에는 차례를 넣을 수 없다. python-hwpx 는 차례를 첫 구역에만 만드는데 변환 결과는 마지막 구역에
+  있기 때문이다. 넣을 차례가 있으면 `ConversionError` 로 끝낸다 (`구역이 둘 이상인 템플릿에는 차례를 넣을 수 없습니다`,
+  [오류](#오류)). 위처럼 넣지 않는 차례뿐이면 오류 없이 변환한다.
 
 #### 제목 차례를 모으는 방식
 
@@ -850,6 +860,7 @@ def unknown_styles(markdown: str, styles: Collection[str]) -> list[tuple[int, st
 def references(markdown: str) -> list[tuple[int, str]]
 def column_problems(markdown: str) -> list[tuple[int, str]]
 def marker_problems(markdown: str) -> list[tuple[int, str, str]]
+def unclosed_comments(markdown: str) -> list[int]
 def marker_typos(markdown: str) -> list[tuple[int, str]]
 def old_markers(markdown: str) -> list[tuple[int, str, str]]
 def footnote_leftovers(markdown: str) -> list[tuple[int, str]]
@@ -861,7 +872,7 @@ def unsupported_math(markdown: str) -> list[tuple[int, str]]
 - `convert_markdown` 은 Markdown 문자열을 받고, 이미지 경로를 `base_dir` 기준으로 찾는다.
   문자열 여러 개(폴더의 파일들)를 받으면 하나씩 따로 읽어 문서 하나로 차례로 쓴다 ([명령줄](#명령줄-md2hwpxcli)의 폴더 입력).
   `convert` 는 `read_markdown` 으로 `md_path` 를 읽어 `md_path` 의 폴더를 기준으로 `convert_markdown` 을 부른다.
-- `read_markdown` 은 파일을 UTF-8 로 읽고 front matter 를 제거한다.
+- `read_markdown` 은 파일을 UTF-8 로 읽고(맨 앞의 BOM 은 버린다) front matter 를 제거한다.
   `convert_markdown` 은 front matter 를 제거하지 않으므로, 파일 내용을 넘길 때는 `read_markdown` 으로 읽은 문자열을 넘긴다.
 - `caption_numbering` 은 파일들의 front matter 에서 캡션 번호 방식(`chapter`·`document`)을 읽는다 ([캡션 번호 방식](#캡션-번호-방식)).
   `convert_markdown` 은 front matter 를 보지 않으므로 그 값을 `caption_numbering` 인자로 받는다 (기본 `chapter`).
@@ -875,6 +886,7 @@ def unsupported_math(markdown: str) -> list[tuple[int, str]]
   `references` 는 코드 밖 `[@이름]` 참조의 (줄, 이름) 목록이다. 표 셀 안이면 그 행의 줄이다.
   명령줄은 둘을 맞춰 경고한다. 폴더 입력은 파일들을 문서 하나로 변환하므로 다른 파일의 이름도 참조한다.
 - `marker_problems` 는 무시한 주석 마커의 (줄, `@hwpx 명령 인자`, 이유) 목록을 줄 순서로 돌려준다 ([주석 마커](#주석-마커)).
+- `unclosed_comments` 는 닫는 `-->` 가 없는 블록 주석의 줄 목록을 줄 순서로 돌려준다 ([변환 규칙](#변환-규칙)). 줄 번호는 front matter 를 포함한다.
 - `old_markers` 는 없어질 표기 줄의 (줄, 그 줄, 대신 쓸 주석 마커) 목록을 ([없어질 표기](#없어질-표기)),
   `marker_typos` 는 글자로 남은 표기 오타의 (줄, 그 줄) 목록을 ([표기 오타](#표기-오타)), `footnote_leftovers` 는 각주가 넣지 않은
   블록·각주 참조의 (줄, 조사를 붙인 이름) 목록을 줄 순서로 돌려준다 ([각주](#각주)). 줄 번호는 front matter 를 포함한다.
@@ -884,6 +896,7 @@ def unsupported_math(markdown: str) -> list[tuple[int, str]]
   검증에 실패하면 (`HwpxPackageError`) 저장하지 않고 `ConversionError` 를 발생시키며, 메시지에 python-hwpx 가 알린
   내용(`파트: 내용`)을 담는다. 경고(warning)는 저장을 막지 않는다.
 - 템플릿에 필요한 스타일이 없으면 python-hwpx 의 `HwpxLookupError` 가 발생한다.
+- 구역이 둘 이상인 템플릿에 넣을 차례가 있으면 `ConversionError` 가 발생한다 ([차례](#차례)).
 - 넣을 수 없는 이미지는 대체 이미지를 넣는다 ([이미지](#이미지)).
 
 ```python
@@ -895,9 +908,10 @@ def unusable_images(markdown: str, base_dir: Path) -> list[tuple[int, Path, str]
 def picture_data(path: Path) -> tuple[bytes, str]
 ```
 
-- `image_paths` 는 코드블록 밖의 이미지(인라인·참조식 포함) 모두의 (1부터 센 줄 번호, `base_dir` 기준 경로) 목록을,
+- `image_paths` 는 그림으로 들어가는 이미지([이미지](#이미지): 문단 안의 이미지, 인라인·참조식 포함)의
+  (1부터 센 줄 번호, `base_dir` 기준 경로) 목록을,
   `unusable_images` 는 그 가운데 넣을 수 없는 것의 (줄, 경로, 이유) 목록을 돌려준다.
-  이유는 경고 문장에 이어 붙는 `-어`/`-해` 로 끝나는 말이다 (`이미지 파일이 없어`, `이미지 형식을 읽을 수 없어`,
+  이유는 경고 문장에 이어 붙는 `-어`/`-해` 로 끝나는 말이다 (`이미지 파일이 없어`, `이미지 파일을 읽을 수 없어`(이름이 너무 길거나 읽을 권한이 없는 파일), `이미지 형식을 읽을 수 없어`,
   `SVG 를 변환할 rsvg-convert 가 없어`, `SVG 를 변환하지 못해`, `SVG 변환이 너무 오래 걸려`).
 - `picture_data` 는 HWPX 에 넣을 (데이터, 형식) 을 돌려주고, 넣을 수 없으면 그 이유를 담은 `ImageError` 를 낸다.
   `unusable_images` 와 변환이 둘 다 이것을 쓰므로, 경고한 이미지와 대체 이미지로 들어간 이미지가 같다.
@@ -914,6 +928,8 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
 - `md2hwpx` 명령은 `pyproject.toml` 의 `[project.scripts]` 로 설치된다.
   Docker 이미지는 프로젝트를 설치하지 않으므로 `python -m md2hwpx` 를 쓴다.
 - 인자 없이 실행하면 도움말을 stdout 에 쓰고 종료 코드 0 을 돌려준다.
+- 옵션 이름은 줄여 쓸 수 없다 (`--out` 은 argparse 오류, 종료 코드 2). 실행 스크립트([docker.md](docker.md))가 옵션을
+  적힌 그대로 읽어 그 경로의 폴더를 마운트하기 때문이다.
 - `--chapter-start N`: 캡션의 첫 장 번호 (1 이상의 정수, 기본 1, [캡션](#캡션)). 아니면 argparse 오류(종료 코드 2).
 - `-t`, `--template` 생략 시 현재 폴더의 `template.hwpx` 를, 없으면 내장 템플릿(`convert.DEFAULT_TEMPLATE`,
   `src/md2hwpx/template.hwpx`)을 쓴다. 내장 템플릿은 패키지에 들어 있어 wheel 로 설치해도 쓸 수 있다.
@@ -925,7 +941,7 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
   이미지 경로의 기준은 그 폴더다. 장 번호와 캡션 번호, `[@이름]` 참조는 파일을 넘어 이어진다.
   파일은 하나씩 따로 읽는다: 각주와 링크 정의(`[이름]: 경로`)는 그 파일 안에서만 통하고, 닫지 않은 코드블록이나
   `스타일` 마커, 캡션 줄·`열너비`·`그림크기` 는 다음 파일로 넘어가지 않는다. 경고가 파일마다 본 것과 변환이 읽은 것이 같다.
-- 이름 순은 대소문자를 구분하지 않고, 숫자 부분은 크기로 비교한다 (`2.md` → `10.md`).
+- 이름 순은 대소문자를 구분하지 않고, 숫자 부분은 크기로 비교한다 (`2.md` → `10.md`). `²`·`①` 같은 글자는 숫자로 보지 않는다.
 - `.md` 파일이 없는 폴더는 오류다.
 - `--include PATTERN`(여러 번 가능)이 있으면 이름이 그 중 하나에 맞는 파일만 남긴다. `fnmatch.fnmatchcase` 로 파일 이름만 비교한다
   (`*`·`?`·`[...]`, 대소문자 구분). 파일 하나를 입력해도 같다. 맞는 파일이 없으면 `NoInputFiles`(이유 `pattern`)로 종료 코드 1:
@@ -939,7 +955,9 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
 - `-o` 가 이미 있는 폴더면 그 폴더의 `입력 이름.hwpx`, 아니면 `-o` 경로 그대로.
 - `-o` 가 `/` 로 끝나면 폴더로 본다. 없으면 상위 폴더까지 만들고 그 안의 `입력 이름.hwpx` 에 저장한다.
   폴더는 변환 전에 만들므로, 변환이 실패해도 남는다. `/` 없이 없는 경로는 파일 이름이다.
+  그 파일이 들어갈 폴더가 없으면 변환하기 전에 오류로 끝낸다 (`[Errno 2] No such file or directory: '<폴더>'`).
 - 그 경로에 파일이 있으면 덮어쓰지 않고, 확장자 앞에 `-1`, `-2` ... 를 붙여 처음으로 비어 있는 경로에 저장한다.
+- 저장한 파일의 권한은 umask 를 따른다 (python-hwpx 가 임시 파일로 저장해 남기는 0600 이 아니다).
 - 성공하면 출력 파일 경로를 stdout 에 쓰고 종료 코드 0 을 돌려준다.
 
 ### 처리 순서
@@ -970,18 +988,19 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
 | `'#<이름>' 이름의 표·그림이 없어 [@<이름>] 를 그대로 두었습니다` | 그 이름의 캡션이 없음. 둘 이상이면 `없어` 대신 `여럿이라` ([번호 참조](#번호-참조)) | `references` 와 `convert_markdown` 의 결과 |
 | `열 너비 지정은 <이유> 무시했습니다` | `[cols: …]` 주석과 `열너비` 주석 마커 ([열 너비 지정](#열-너비-지정)) | `column_problems` |
 | `주석 마커(@hwpx <명령 인자>)는 <이유> 무시했습니다` | 읽지 못한 주석 마커. 이유는 [주석 마커](#주석-마커) | `marker_problems` |
+| `주석(<!--)을 닫는 --> 가 없어 그 뒤를 넣지 않았습니다` | 닫는 `-->` 가 없는 블록 주석 ([변환 규칙](#변환-규칙)) | `unclosed_comments` |
 | `표기(<줄>)는 형식이 맞지 않아 글자로 넣었습니다 (글자 그대로 쓰려면 맨 앞에 \)` | 형식이 틀린 기존 표기 줄 ([표기 오타](#표기-오타)) | `marker_typos` |
 | `표기(<줄>)는 없어질 표기입니다. <주석 마커> 로 바꾸세요` | 없어질 표기 줄 ([없어질 표기](#없어질-표기)) | `old_markers` |
 | `각주 안의 <무엇은> 넣지 않았습니다` | 각주가 넣지 않은 블록·참조 ([각주](#각주)). `<무엇은>`: 목록은, 코드블록은, 표는, 인용문은, 헤딩은, 수평선은, 스타일 지정 블록은, 주석 마커는, 각주 참조는, 수식 블록은 | `footnote_leftovers` |
 | `수식(<쓴 그대로>)은 한/글 수식으로 바꿀 수 없어 글자로 넣었습니다` | 바꿀 수 없는 수식 ([수식](#수식)) | `unsupported_math` |
 
 - 열 너비 지정의 이유: `값 <N>개가 표의 열 <M>개와 달라`, `값이 모두 0 보다 큰 % 가 아니어서`, `바로 뒤에 표가 없어`.
-  폴더 입력은 파일마다 검사하므로, 파일 끝의 지정 바로 뒤 표가 다음 파일 맨 앞에 있으면 변환은 그 표에 적용하지만 경고는 남는다.
+  폴더 입력은 파일마다 따로 읽으므로([입력](#입력)), 파일 끝의 지정은 다음 파일 맨 앞의 표에 적용되지 않고 `바로 뒤에 표가 없어` 로 경고한다.
 
 ### 오류
 
 - 파일 입출력 오류(`OSError`), `DiagramError`, python-hwpx 오류(`HwpxError`), `ConversionError`,
-  HWPX(zip) 가 아닌 템플릿(`zipfile.BadZipFile`) 은
+  HWPX 가 아닌 템플릿(zip 이 아니면 `zipfile.BadZipFile`, 다른 zip 이면 `HwpxPackageError`) 은
   `md2hwpx: <메시지>` 를 stderr 에 쓰고 종료 코드 1 을 돌려준다. 이때 출력 파일은 만들지 않는다.
 
 ## 검증 기준
@@ -993,6 +1012,7 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
 - **파서 교체**: 줄 단위 파서 시절의 테스트가 그대로 통과 (문단 바로 다음 줄 `---` 가 Setext 헤딩 2 가 되는 것만 변경)
 - **중첩 블록**: 목록 항목 안의 문단·코드블록·표·인용문 여백, 인용문 안 목록, 항목 블록 뒤 번호 이어 가기
 - **CommonMark 블록**: Setext 헤딩, 빈 줄 뒤 수평선, 들여쓴 코드블록, 참조식 링크·그림
+- **닫지 않은 주석**: `unclosed_comments` 의 줄(front matter 포함, 목록 항목·인용문 안, 파일 끝, 닫은 주석·문장 안·코드 안 제외), 명령줄 경고와 그 뒤가 HWPX 에 없음
 - **이스케이프**:
   - `\[감추기]`·`\[빈 줄]`·`\[TOC]`·`\\newpage`·`\[새 번호]`·`\[여백면]`·`\[표]`·`\[@이름]`(문단·표 칸·각주)이 하는 일 없이 글자
   - 여백면 문구와 그림 대체 텍스트 캡션의 `\[`
@@ -1005,7 +1025,7 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
 - **헤딩 쪽 나눔**: 헤딩 문단에 `pageBreak` 없음, 내장 템플릿의 `개요 1` 문단 모양만 `pageBreakBefore="1"`, 문서 맨 앞 헤딩은 `0`
 - **인라인 코드**: 헤딩·문단·표 셀·캡션의 코드 조각이 D2Coding, 중첩 백틱, 닫히지 않은 백틱, 머리 행 굵게 유지, `코드블록` 스타일이 있으면 그 글꼴에 주변 글자 크기
 - **인라인 서식**: 굵게·기울임·취소선(두 표기), 겹친 서식(`***a** b*` 포함), `file_name`·이스케이프·닫히지 않은 기호는 글자 그대로, 링크 서식과 URL, 표 셀
-- **강제 줄바꿈**: 공백 두 칸·`\`, 서식이 줄바꿈을 넘는 경우, 목록 항목·인용문 안
+- **강제 줄바꿈**: 공백 두 칸·`\`, 서식이 줄바꿈을 넘는 경우, 목록 항목·인용문 안, 링크 글 안의 줄바꿈, 줄 끝 주석 앞의 공백 두 칸은 줄바꿈 아님
 - **수평선**: `---`·`***`·`- - -`·`___`, 목록 뒤 `---`, 아래쪽 테두리만 있음
 - **인용문**: 문단 나눔, 중첩 깊이별 왼쪽 여백, 왼쪽 테두리와 연결, 인라인 서식, 인용문 뒤 문단은 일반 여백
 
@@ -1018,9 +1038,9 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
 
 **코드블록**
 
-- **코드블록**: 1×1 표, 줄별 문단, 들여쓰기 유지, D2Coding·9pt·140% 확인
+- **코드블록**: 1×1 표, 줄별 문단, 들여쓰기 유지, D2Coding·9pt·140% 확인, 닫지 않고 줄바꿈 없이 끝난 코드블록의 마지막 줄
 - **코드블록 스타일**: 템플릿에 `코드블록` 스타일이 있으면 셀 문단이 그 스타일·문단 모양·글꼴·크기를 쓰고, 구문 강조 색은 유지, 행 높이는 스타일의 한 줄 높이
-- **구문 강조**: 키워드·함수명·여러 줄 문자열의 글자색·굵게·기울임, 언어 없음/모르는 언어는 기본 글자색
+- **구문 강조**: 키워드·함수명·여러 줄 문자열의 글자색·굵게·기울임, 언어 없음/모르는 언어는 기본 글자색, 코드를 바꾸는 렉서(`robotframework`)는 쓴 그대로
 
 **표**
 
@@ -1050,11 +1070,11 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
 - **그림 크기**: 다이어그램은 본문 폭, 목록·인용문 안이면 들여쓰기를 뺀 폭으로 제한(`%` 는 본문 폭 기준), 일반 이미지는 96 DPI 원래 크기, 본문 폭·높이(위아래 여백·캡션 간격과 줄 수만큼의 자리 포함) 제한, PNG·JPEG·GIF 크기 읽기
 - **그림 크기 속성**: `%`·`mm` 폭/높이, 한쪽만 쓰면 비율 유지, 둘 다, 키우기, 본문 제한, 모르는 단위·다른 항목 무시, 속성 묶음이 글자로 남지 않음
 - **그림 정렬**: 본문 폭보다 좁은 그림은 문단 가운데 정렬, 본문 폭을 채우면 그대로, 그림 폭은 그대로
-- **없는 이미지**: 대체 이미지 파일이 그대로 들어감, 캡션·크기 속성 적용
+- **없는 이미지**: 대체 이미지 파일이 그대로 들어감, 캡션·크기 속성 적용, 이름이 너무 긴 경로는 `이미지 파일을 읽을 수 없어`
 - **이미지 형식**:
   - BMP·WebP·TIFF 는 원래 크기의 PNG 로
   - 확장자와 다른 PNG 는 그대로
-  - 깨진 파일(형식 서명만 맞고 잘리거나 깨진 PNG·JPEG·GIF 포함)은 대체 이미지와 이유
+  - 깨진 파일(형식 서명만 맞고 잘리거나 깨진 PNG·JPEG·GIF 포함)은 대체 이미지와 이유, 없는 청크가 든 PNG
   - 온전한 PNG·JPEG·GIF 는 바이트 그대로
   - SVG 는 PNG 로 (`rsvg-convert` 있을 때)
   - `rsvg-convert` 없으면 대체 이미지와 이유
@@ -1063,7 +1083,7 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
 
 - **캡션**: 위치(TOP/BOTTOM), `[표 N-M]`/`[그림 N-M]` 번호와 장마다 다시 매김, 장 앞 개체의 `[표 N]` 번호, `표그림 제목` 스타일, 개체 없는 캡션 줄은 문단 유지
 - **대체 텍스트 캡션**: `[그림]` 줄 없는 이미지의 대체 텍스트 캡션·번호·서식, `[그림]` 줄 우선, 빈 대체 텍스트는 캡션 없음·번호 안 셈, 헤딩 안 이미지는 글 유지
-- **캡션 자동 번호**: `autoNum` 종류·형식·미리 넣은 값, 캡션 없는 표·그림 `numberingType="NONE"`, 수준 1 헤딩의 표·그림 `newNum`
+- **캡션 자동 번호**: `autoNum` 종류·형식·미리 넣은 값, 캡션 없는 표·그림 `numberingType="NONE"`, 수준 1 헤딩의 표·그림 `newNum`, 줄바꿈이 든 캡션의 번호 자리
 - **캡션 번호 방식**:
   - `caption-numbering: document` 의 `[표 M]`·`[그림 M]`
   - 장에서 다시 매기지 않음
@@ -1113,7 +1133,7 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
   - 없는 스타일 경고
   - 명령줄 경고
 - **마커 오타**: 줄에 따로 있는 `@HWPX`·`@hwpx:`·`@hwp`·`@ hwpx`·`@hwpx쪽나눔`(여러 줄 포함) 주석의 경고와 버림, `@todo`·`@hwpdoc`·`@` 없는 주석·코드는 경고 없음, 띄어 쓴 명령(`쪽 나눔` 등)의 맞는 이름
-- **차례**: `[TOC]` 자리마다 하나씩(적은 순서, 쪽 나눔은 각 차례 제목에), 헤딩 항목, 3수준, 셀 문단은 `바탕글` 유지, 헤딩 없으면 생략, `[TOC]` 는 `ContentsMake` 31
+- **차례**: `[TOC]` 자리마다 하나씩(적은 순서, 쪽 나눔은 각 차례 제목에), 헤딩 항목, 3수준, 셀 문단은 `바탕글` 유지, 헤딩 없으면 생략, `[TOC]` 는 `ContentsMake` 31, 생략한 차례 앞의 쪽 나눔·새 번호는 다음 문단에, 구역이 둘인 템플릿은 넣을 차례가 있으면 `ConversionError` (없으면 변환)
 - **차례 종류**: `[TOC 그림 제목 표]` 의 적은 순서대로 필드, 중복 무시, `ContentsMake` 값과 `set:N` 길이, 제목 차례만 항목, 앞 쪽 나눔은 첫 필드에, 모르는 낱말은 글자 유지
 - **차례 링크**: `[TOC]` 는 `ContentsHyperlink` 1, `링크없음` 은 종류 지정 여부와 상관없이 모든 필드에서 0
 - **차례 모으는 방식**:
@@ -1140,7 +1160,7 @@ python -m md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--incl
 
 **입력과 명령줄**
 
-- **Front matter**: `---`/`...` 닫기, BOM, 빈 front matter 제거, 맨 앞이 아니거나 닫히지 않은 `---` 는 본문 유지, 폴더 입력은 파일마다 제거
+- **Front matter**: `---`/`...` 닫기, BOM, 빈 front matter 제거, 맨 앞이 아니거나 닫히지 않은 `---` 는 본문 유지, 폴더 입력은 파일마다 제거, front matter 없는 파일의 BOM
 - **초안**:
   - 폴더 입력에서 `draft: true` 파일 제외
   - `draft: false`·본문의 같은 줄은 유지

@@ -51,7 +51,7 @@ CommonMark 에 GFM 표·취소선, 각주, 수식을 더한 문법을 받습니�
 | 굵게, 기울임, 취소선, 코드, 링크 | 글자 모양, 하이퍼링크 |
 | 인용문, 수평선, 강제 줄바꿈 | 왼쪽 선, 선, 줄바꿈 |
 
-원시 HTML 은 글자 그대로 들어가고, HTML 주석은 넣지 않습니다.
+원시 HTML 은 글자 그대로 들어가고, HTML 주석은 넣지 않습니다. 줄 맨 앞의 `<!--` 를 `-->` 로 닫지 않으면 그 뒤가 모두 주석이 되어 빠지므로 경고합니다.
 
 ### 캡션과 번호 참조
 
@@ -101,7 +101,8 @@ CommonMark 에 GFM 표·취소선, 각주, 수식을 더한 문법을 받습니�
 
 ## 템플릿
 
-`-t` 로 템플릿 HWPX 를 주지 않으면 현재 폴더의 `template.hwpx`, 그것도 없으면 내장 템플릿(`src/md2hwpx/template.hwpx`)을 씁니다.
+`-t` 로 템플릿 HWPX 를 주지 않으면 현재 폴더의 `template.hwpx`, 그것도 없으면 내장 템플릿(`src/md2hwpx/template.hwpx`)을 씁니다
+(`md2hwpx-standalone.sh` 와 `md2hwpx-remote.py` 는 다릅니다: [명령줄](#명령줄)의 표).
 직접 만든 템플릿에는 다음 문단 스타일이 있어야 합니다.
 
 | 스타일 | 필수 | 쓰이는 곳 |
@@ -121,7 +122,7 @@ CommonMark 에 GFM 표·취소선, 각주, 수식을 더한 문법을 받습니�
 
 ### 명령줄
 
-실행 방법은 네 가지이며, 옵션은 모두 같습니다.
+실행 방법은 네 가지이며, 옵션은 모두 같습니다 (`-t` 를 생략했을 때의 템플릿만 다릅니다).
 
 | 실행 방법 | 필요한 것 | 예 |
 |-----------|-----------|----|
@@ -144,7 +145,7 @@ md2hwpx INPUT [-o OUTPUT] [-t TEMPLATE.hwpx] [--include-draft] [--include PATTER
 |------|----|----------|
 | `INPUT` | Markdown 파일, 또는 `.md` 파일이 든 폴더. 폴더면 바로 안의 `.md` 를 이름 순(`2.md` → `10.md`)으로 합쳐 문서 하나로 만듦 | 도움말 (`md2hwpx-remote.py` 는 사용법과 오류) |
 | `-o`, `--output` | 저장할 HWPX 파일 또는 폴더 (`/` 로 끝나면 폴더로 보고 없으면 만듦) | 현재 폴더의 `입력 이름.hwpx` |
-| `-t`, `--template` | 템플릿 HWPX | 현재 폴더의 `template.hwpx`, 없으면 내장 템플릿 |
+| `-t`, `--template` | 템플릿 HWPX | 현재 폴더의 `template.hwpx`, 없으면 내장 템플릿. `md2hwpx-standalone.sh` 는 스크립트 옆의 `template.hwpx`, `md2hwpx-remote.py` 는 서비스의 내장 템플릿 |
 | `--include PATTERN` | 이름이 패턴에 맞는 `.md` 만 변환. 여러 번 줄 수 있음 | 모든 `.md` |
 | `--include-draft` | `draft: true` 파일도 변환 | draft 파일은 뺌 |
 | `--chapter-start N` | 캡션의 장 번호를 `N` 부터 셈 (`ch_2*.md` 만 변환해도 `[표 2-1]`) | 1 |

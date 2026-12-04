@@ -6,7 +6,7 @@ from hwpx import HwpxDocument
 from helpers import HP, _template_renaming
 from md2hwpx.convert import DEFAULT_TEMPLATE as TEMPLATE
 from md2hwpx.convert import convert
-from md2hwpx.source import unknown_styles
+from md2hwpx.source import ConversionError, unknown_styles
 
 
 def test_convert_table_of_contents(tmp_path):
@@ -277,3 +277,48 @@ def test_toc_entries_without_their_style_stay_plain(tmp_path):
     title = next(p for p in doc.paragraphs if p.text == "차례")
     assert int(title.style_id_ref) == doc.styles.resolve("바탕글").id
 
+
+def test_convert_page_start_before_a_skipped_toc_goes_on_what_comes_next(tmp_path):
+    md = tmp_path / "toc.md"
+    md.write_text("표지\n\n\\newpage\n[새 번호 쪽]\n[TOC]\n\n본문\n", encoding="utf-8")  # no heading: no TOC
+    out = tmp_path / "toc.hwpx"
+
+    convert(md, TEMPLATE, out)
+
+    paragraphs = HwpxDocument.open(out).paragraphs[1:]
+    assert [p.text for p in paragraphs] == ["표지", "본문"]
+    assert paragraphs[1].element.get("pageBreak") == "1"
+    assert [n.get("numType") for n in paragraphs[1].element.iter(f"{HP}newNum")] == ["PAGE"]
+
+
+def _template_with_two_sections(tmp_path):
+    doc = HwpxDocument.open(TEMPLATE)
+    doc.add_section()
+    doc.add_paragraph("둘째 구역")
+    template = tmp_path / "two-sections.hwpx"
+    doc.save_to_path(template)
+    return template
+
+
+def test_convert_toc_in_a_template_with_two_sections_is_refused(tmp_path):
+    # The TOC is made in the first section only, the document written in the last: no place for it.
+    template = _template_with_two_sections(tmp_path)
+    md = tmp_path / "toc.md"
+    md.write_text("# 장\n\n본문\n\n<!-- @hwpx 차례 -->\n\n끝\n", encoding="utf-8")
+    out = tmp_path / "toc.hwpx"
+
+    with pytest.raises(ConversionError, match="구역이 둘 이상인 템플릿에는 차례를 넣을 수 없습니다"):
+        convert(md, template, out)
+
+    assert not out.exists()
+
+
+def test_convert_without_a_toc_in_a_template_with_two_sections(tmp_path):
+    template = _template_with_two_sections(tmp_path)
+    md = tmp_path / "toc.md"
+    md.write_text("본문\n\n<!-- @hwpx 차례 -->\n\n끝\n", encoding="utf-8")  # no heading: no TOC
+    out = tmp_path / "toc.hwpx"
+
+    convert(md, template, out)
+
+    assert [p.text for p in HwpxDocument.open(out).paragraphs][-3:] == ["둘째 구역", "본문", "끝"]

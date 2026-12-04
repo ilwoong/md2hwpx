@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from md2hwpx.parser import DIAGRAM_LANGS, PARSER, diagram_lang, source_lines
 
@@ -37,7 +39,7 @@ def find_diagram_blocks(markdown: str) -> list[DiagramBlock]:
     lines = source_lines(markdown)
     blocks = []
     for token in PARSER.parse(markdown):
-        lang = diagram_lang(token, lines)
+        lang = diagram_lang(token)
         if lang is None:
             continue
         start, end = token.map[0], token.map[1] - 1
@@ -101,6 +103,12 @@ def render_diagrams(markdown: str, out_dir: Path, link_base: Path | None = None)
             _RENDERERS[block.lang](block.code, out_path)
         link = out_path.name if link_base is None else os.path.relpath(out_path, link_base)
         newline = "\n" if lines[block.end].endswith("\n") else ""
-        # The prefix keeps the image inside the list item or quote the code block was in.
-        lines[block.start : block.end + 1] = [f"{block.prefix}![]({Path(link).as_posix()}){newline}"]
+        # The prefix keeps the image inside the list item or quote the code block was in. A code block is a
+        # block of its own whatever is around it; a line of text is not (it joins a paragraph, a table or a
+        # list item before it, and takes the line after it), so blank lines, in the quote if it is in one, keep
+        # the image apart. None before an image that opens a list item: its marker is in the prefix.
+        before = [] if block.prefix.strip(" \t>") else [f"{block.prefix.rstrip()}\n"]
+        after = re.match(r"[ \t>]*", lines[block.end])[0].rstrip()
+        image = f"{block.prefix}![]({quote(Path(link).as_posix())})\n"  # quoted: a space would end the link
+        lines[block.start : block.end + 1] = [*before, image, f"{after}{newline}"]
     return "".join(lines)
