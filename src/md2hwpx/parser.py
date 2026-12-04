@@ -61,16 +61,15 @@ def source_lines(markdown: str, keepends: bool = False) -> list[str]:
 DIAGRAM_LANGS = ("mermaid", "plantuml")
 
 
-def diagram_lang(token: Token, lines: list[str]) -> str | None:
-    """The language of *token* if it is a closed mermaid / plantuml fenced code block, as CommonMark reads it, in
-    the text of *lines* (see source_lines): what diagram.render_diagrams makes a picture."""
+def diagram_lang(token: Token) -> str | None:
+    """The language of *token* if it is a closed mermaid / plantuml fenced code block, as CommonMark reads it:
+    what diagram.render_diagrams makes a picture."""
     info = token.info.split() if token.type == "fence" else []
     if not info or info[0].lower() not in DIAGRAM_LANGS:
         return None
-    end = token.map[1] - 1
-    # markdown-it runs an unclosed fence to the end of its container; those stay code.
-    closing = rf"[ \t>]*{re.escape(token.markup[0])}{{{len(token.markup)},}}\s*"
-    if end == token.map[0] or not re.fullmatch(closing, lines[end]):
+    # markdown-it runs an unclosed fence to the end of its container; those stay code. A closed one's lines are
+    # its content's and the two fences.
+    if len(source_lines(token.content)) != token.map[1] - token.map[0] - 2:
         return None
     return info[0].lower()
 
@@ -103,12 +102,16 @@ def _comment_block(state: StateBlock, start: int, end: int, silent: bool) -> boo
         return True
     line = start
     while line < end:
-        if line > start and state.sCount[line] < state.blkIndent:
+        # A blank line is indented by nothing, and is still in the list item the comment is in.
+        if line > start and state.sCount[line] < state.blkIndent and not state.isEmpty(line):
             break
         text = state.src[state.bMarks[line] + state.tShift[line] : state.eMarks[line]]
         line += 1
         if "-->" in text:
             break
+    if "-->" not in text:
+        # Nothing closes it: it took all that was left, for the warnings (see source.unclosed_comments).
+        state.env.setdefault("unclosed_comments", []).append(start)
     block = state.getLines(start, line, state.blkIndent, False).strip()
     if (match := _COLUMNS.fullmatch(block)) is not None:
         token = state.push("table_columns", "", 0)
@@ -289,7 +292,7 @@ def _markers(state: StateCore) -> None:
                 # A diagram is made a picture before the conversion (see diagram.render_diagrams): in the text
                 # as written, which the warnings read, it is still a code block.
                 after = state.tokens[k + 1] if k + 1 < len(state.tokens) else None
-                if after is None or not diagram_lang(after, source_lines(state.src)):
+                if after is None or not diagram_lang(after):
                     problems.append((token.map[0], token.meta["label"], "바로 뒤에 그림이 없어"))
                 continue
             for key, value in token.meta["size"].items():
@@ -390,7 +393,8 @@ def _comment_inline(state: StateInline, silent: bool) -> bool:
     if state.pending.endswith(" "):
         while state.pos < state.posMax and state.src[state.pos] == " ":
             state.pos += 1
-        if state.pos == state.posMax and not silent:
+        # At the end of a line too: two spaces left there would break the line, which ends in the comment.
+        if (state.pos == state.posMax or state.src[state.pos] == "\n") and not silent:
             state.pending = state.pending.rstrip(" ")
     if _MARKER_START.match(match[0]) and not silent:
         # A comment marker belongs on a line of its own: _markers drops it, as a problem.

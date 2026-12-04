@@ -122,3 +122,29 @@ def test_service_error_is_shown(tmp_path, monkeypatch, capsys, service):
     assert remote.main(["guide.md", "--chapter-start", "0"]) == 1
     assert capsys.readouterr().err == "md2hwpx-remote: 시작 장 번호는 1 이상의 정수여야 합니다: 0\n"
     assert not (tmp_path / "guide.hwpx").exists()
+
+
+@pytest.mark.parametrize("answer", [b"<html>login</html>", b'{"filename": "guide.hwpx"}', b'["hwpx"]'])
+def test_answer_that_is_not_the_services_is_an_error(tmp_path, monkeypatch, capsys, answer):
+    # A proxy's sign-in page, say, answered with 200.
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout=None: io.BytesIO(answer))
+    (tmp_path / "guide.md").write_text("# 제목\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert remote.main(["guide.md"]) == 1
+
+    assert capsys.readouterr().err == "md2hwpx-remote: 웹 서비스의 응답을 읽을 수 없습니다 (http://localhost:8000)\n"
+    assert not (tmp_path / "guide.hwpx").exists()
+
+
+def test_output_folder_that_is_not_there_is_an_error_before_anything_is_sent(tmp_path, monkeypatch, capsys):
+    def urlopen(request, timeout=None):
+        raise AssertionError("sent")
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    (tmp_path / "guide.md").write_text("# 제목\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert remote.main(["guide.md", "-o", "nodir/guide.hwpx"]) == 1
+
+    assert capsys.readouterr().err == "md2hwpx-remote: 저장할 폴더가 없습니다: nodir\n"

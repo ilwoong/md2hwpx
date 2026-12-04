@@ -10,7 +10,7 @@ from helpers import (
     _template_without_bullet_styles, _text,
 )
 from md2hwpx.convert import DEFAULT_TEMPLATE as TEMPLATE
-from md2hwpx.convert import convert
+from md2hwpx.convert import _highlight, convert
 from md2hwpx.tables import TextStyles, _slot, column_widths
 
 
@@ -465,3 +465,20 @@ def test_convert_code_block_takes_the_templates_code_style(tmp_path):
     assert colors["def"].attributes["textColor"] == "#008000" and "bold" in colors["def"].child_attributes
     # Rows are sized at the style's line height: 12pt at 160%.
     assert cell.height == 2 * 1920 + 141 * 2
+
+
+def test_convert_code_block_never_closed_keeps_its_last_line(tmp_path):
+    md = tmp_path / "open.md"
+    md.write_text("~~~python\nfirst\nlast", encoding="utf-8")  # the file ends in the code, without a newline
+    out = tmp_path / "open.hwpx"
+
+    convert(md, TEMPLATE, out)
+
+    [table] = HwpxDocument.open(out).tables.all
+    assert [p.text for p in table.cell(0, 0).paragraphs] == ["first", "last"]
+
+
+def test_code_a_lexer_changes_is_kept_as_written():
+    # robotframework's lexer gives a tab back as two spaces: the code goes in as it is, without the colours.
+    code = ["*** Test Cases ***", "a\tb"]
+    assert ["".join(text for text, _ in line) for line in _highlight(code, "robotframework")] == code

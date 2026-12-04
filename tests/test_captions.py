@@ -281,3 +281,15 @@ def test_convert_table_with_references_sized_by_their_numbers(tmp_path):
 
     assert referenced.cell(1, 1).text == "표 1"
     assert sizes(referenced) == sizes(typed)
+
+
+def test_convert_caption_with_a_line_break_keeps_its_order(tmp_path):
+    out = tmp_path / "out.hwpx"
+
+    convert_markdown("[표] 첫 줄\\\n둘째 줄\n\n| a |\n|---|\n| 1 |\n", tmp_path, TEMPLATE, out)
+
+    [table] = HwpxDocument.open(out).tables.all
+    # The number comes right after "[표 ", and the line break stays between the title's two lines.
+    assert _text(table.caption.element) == "[표 1] 첫 줄둘째 줄"
+    last = table.caption.element.findall(f".//{HP}t")[-1]
+    assert (last.text, [(child.tag, child.tail) for child in last]) == ("] 첫 줄", [(f"{HP}lineBreak", "둘째 줄")])

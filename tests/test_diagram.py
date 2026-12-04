@@ -96,10 +96,11 @@ def test_render_diagrams_replaces_blocks(tmp_path):
     md = f"# T\n```mermaid\n{MERMAID}```\nmid\n```plantuml\n{PLANTUML}```\nend"
     out_dir = tmp_path / "doc" / "images"
     result = render_diagrams(md, out_dir, link_base=tmp_path / "doc")
+    # Each picture is a paragraph of its own, as the code block was a block of its own: blank lines around it.
     lines = result.split("\n")
-    assert lines[0] == "# T" and lines[2] == "mid" and lines[4] == "end"
-    assert lines[1].startswith("![](images/mermaid-") and lines[1].endswith(".png)")
-    assert lines[3].startswith("![](images/plantuml-") and lines[3].endswith(".png)")
+    assert [lines[k] for k in (0, 1, 3, 4, 5, 7, 8)] == ["# T", "", "", "mid", "", "", "end"]
+    assert lines[2].startswith("![](images/mermaid-") and lines[2].endswith(".png)")
+    assert lines[6].startswith("![](images/plantuml-") and lines[6].endswith(".png)")
     assert len(list(out_dir.glob("*.png"))) == 2
 
 
@@ -120,9 +121,53 @@ def test_render_diagrams_keeps_list_and_quote_prefix(tmp_path, monkeypatch):
 
     result = render_diagrams(md, tmp_path)
 
+    # The blank lines around a picture are in the quote too.
     lines = result.split("\n")
-    assert lines[0] == "1. 단계" and lines[3] == "2. 다음"
-    assert lines[2].startswith("   ![](mermaid-") and lines[5].startswith("> ![](mermaid-")
+    assert [lines[k] for k in (0, 1, 2, 4, 5, 6, 7, 9, 10)] == ["1. 단계", "", "", "", "2. 다음", "", ">", ">", ""]
+    assert lines[3].startswith("   ![](mermaid-") and lines[8].startswith("> ![](mermaid-")
+    # A picture that opens a list item has no blank line before it: that would be an item of its own.
+    assert render_diagrams("- ```mermaid\n  graph TD\n  ```\n", tmp_path).startswith("- ![](mermaid-")
+
+
+@pytest.mark.parametrize("around, kinds", [
+    # What a code block ends or leaves alone, a picture's line would join: each stays what it was.
+    ("{}---\n", ["paragraph", "hr"]),  # not a heading underlined with "---"
+    ("{}===\n", ["paragraph", "paragraph"]),
+    ("{}    코드\n", ["paragraph", "code_block"]),  # not a line of the picture's paragraph
+    ("| a | b |\n|---|---|\n| 1 | 2 |\n{}", ["table", "paragraph"]),  # not a row of the table
+    ("- 항목\n{}", ["bullet_list", "paragraph"]),  # not in the list item
+    ("> 인용\n> {}", ["blockquote"]),
+])
+def test_render_diagrams_leaves_the_blocks_around_as_they_are(tmp_path, monkeypatch, around, kinds):
+    from md2hwpx.parser import PARSER
+
+    monkeypatch.setitem(diagram._RENDERERS, "mermaid", lambda code, out: out.write_bytes(PNG_SIGNATURE))
+    fence = "```mermaid\ngraph TD\n```\n".replace("\n", "\n> ") if around.startswith(">") else "```mermaid\ngraph TD\n```\n"
+    md = around.format(fence)
+
+    result = render_diagrams(md, tmp_path)
+
+    blocks = [token.type.removesuffix("_open") for token in PARSER.parse(result) if token.level == 0 and token.nesting >= 0]
+    assert blocks == kinds
+    assert result.count("![](mermaid-") == 1
+
+
+def test_render_diagrams_link_to_a_folder_with_a_space(tmp_path, monkeypatch):
+    from md2hwpx.source import image_paths
+
+    monkeypatch.setitem(diagram._RENDERERS, "mermaid", lambda code, out: out.write_bytes(PNG_SIGNATURE))
+    out_dir = tmp_path / "out dir (1)"
+
+    result = render_diagrams("```mermaid\ngraph TD\n```\n", out_dir, link_base=tmp_path)
+
+    # A link Markdown reads as one, to the file as it is named.
+    [(_, path)] = image_paths(result, tmp_path)
+    assert path.is_file() and path.parent == out_dir
+
+
+def test_fence_closed_only_by_its_own_closing_line():
+    # Indented four columns, the "```" is a line of the code: the block is not closed, and stays code.
+    assert find_diagram_blocks("```mermaid\ngraph TD\n    ```\n") == []
 
 
 def test_render_times_out_and_ends_what_the_tool_started(tmp_path, monkeypatch):
@@ -155,3 +200,20 @@ def test_find_blocks_after_a_character_only_python_ends_a_line_at(char):
     # markdown-it counts lines by "\n" alone: the block's lines are read as it counts them.
     md = f"앞{char}뒤\n\n```mermaid\ngraph TD\n```\n"
     assert [(b.start, b.end) for b in find_diagram_blocks(md)] == [(2, 4)]
+
+
+def test_render_diagrams_names_a_picture_by_its_code_and_draws_it_once(tmp_path, monkeypatch):
+    import hashlib
+
+    from md2hwpx import images
+
+    drawn = []
+    monkeypatch.setitem(diagram._RENDERERS, "mermaid", lambda code, out: (drawn.append(code), out.write_bytes(PNG_SIGNATURE)))
+    block = f"```mermaid\n{MERMAID}```\n"
+
+    result = render_diagrams(f"{block}\n{block}", tmp_path)
+
+    name = f"mermaid-{hashlib.sha256(MERMAID.encode('utf-8')).hexdigest()[:12]}.png"
+    assert result.count(f"![]({name})") == 2 and drawn == [MERMAID]
+    # By this name a picture is known for a diagram, and made as wide as the body (images.picture_size).
+    assert images._DIAGRAM_IMAGE.match(name)

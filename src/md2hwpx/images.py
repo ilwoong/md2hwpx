@@ -57,9 +57,12 @@ def image_pixels(data: bytes) -> tuple[int, int] | None:
 def picture_data(path: Path) -> tuple[bytes, str]:
     """The image at *path* as (data, format) to put in the HWPX: PNG, JPEG and GIF as they are, any other
     image as PNG (SVG by rsvg-convert, the rest by Pillow). Raises ImageError if it cannot be either."""
-    if not path.is_file():
-        raise ImageError("이미지 파일이 없어")
-    data = path.read_bytes()
+    try:
+        if not path.is_file():
+            raise ImageError("이미지 파일이 없어")
+        data = path.read_bytes()
+    except OSError:  # a name the system refuses (too long, say), or a file it does not let be read
+        raise ImageError("이미지 파일을 읽을 수 없어") from None
     kind = image_format(data)
     if kind is None and (path.suffix.lower() == ".svg" or b"<svg" in data[:4096]):
         return _svg_to_png(data), "png"
@@ -71,8 +74,9 @@ def picture_data(path: Path) -> tuple[bytes, str]:
                 return data, kind
             png = io.BytesIO()
             image.convert("RGBA").save(png, "PNG")  # RGBA: PNG cannot hold every mode (CMYK, ...)
-    # UnidentifiedImageError is an OSError; DecompressionBombError, for one too large to open, is not.
-    except (OSError, ValueError, Image.DecompressionBombError):
+    # UnidentifiedImageError is an OSError; DecompressionBombError, for one too large to open, is not, nor
+    # the SyntaxError Pillow raises for a PNG chunk that is none.
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         raise ImageError("이미지 형식을 읽을 수 없어") from None
     return png.getvalue(), "png"
 

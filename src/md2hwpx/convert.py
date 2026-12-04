@@ -108,6 +108,13 @@ class _PageStart:
     hide: bool = False  # the page shows no page number, header or footer
     hide_number: bool = False  # the page shows no page number (a blank page): its header and footer stay
 
+    def add(self, other: _PageStart) -> None:
+        """Do what *other* does too."""
+        self.page_break |= other.page_break
+        self.restarts |= other.restarts
+        self.hide |= other.hide
+        self.hide_number |= other.hide_number
+
     def apply(self, paragraph) -> None:
         if self.page_break:
             paragraph.element.set("pageBreak", "1")
@@ -157,7 +164,12 @@ def _highlight(code: list[str], lang: str) -> list[list[tuple[str, dict]]]:
                 lines.append([])
             if part:
                 lines[-1].append((part, style.style_for_token(token)))
-    return lines[:-1]
+    lines = lines[:-1]
+    # A lexer that does not give its input back as it is (robotframework's writes a tab as two spaces): the code
+    # as written, without the colours.
+    if code and lang != "text" and ["".join(text for text, _ in line) for line in lines] != code:
+        return _highlight(code, "text")
+    return lines
 
 
 def _paragraph_styles(doc: HwpxDocument) -> dict[str, Style]:
@@ -329,7 +341,13 @@ class _Writer:
                 shape = self.run_char_pr(base, run.marks)
                 if shape not in self._link_shapes:
                     self._link_shapes[shape] = hyperlink_char_pr(paragraph.section, None, shape)
-                paragraph.add_hyperlink(run.url, run.text, char_pr_id_ref=self._link_shapes[shape])
+                # add_hyperlink writes a line break in the text as it is, not as Hancom's: a link a line, the
+                # break between them.
+                for k, line in enumerate(run.text.split("\n")):
+                    if k:
+                        paragraph.add_run("\n", char_pr_id_ref=shape)
+                    if line:
+                        paragraph.add_hyperlink(run.url, line, char_pr_id_ref=self._link_shapes[shape])
 
     def run_char_pr(self, base: str | None, marks: frozenset[str]) -> str | None:
         """The character shape of a run with *marks* in a paragraph whose own is *base*."""
@@ -534,7 +552,10 @@ class _Writer:
                 self.pieces([Piece(node.meta["marker"], text=node.meta["words"])], None, quote, indent)
             elif node.type in ("fence", "code_block"):
                 lang = node.info.split()[0] if node.info.strip() else ""
-                self.code_block(node.content.split("\n")[:-1], lang, quote, indent)
+                code = node.content.split("\n")
+                if not code[-1]:  # after the last line's newline; a block never closed may end without one
+                    code.pop()
+                self.code_block(code, lang, quote, indent)
             elif node.type == "table":
                 self.table(node, quote, indent)
             elif node.type == "math_block":
@@ -888,16 +909,23 @@ class _Writer:
             else:
                 table.set_column_widths(percent_widths(percents, width))
             fit_rows(table, self.text_styles, self.plain_line_height, self.header_line_height)
+        # Collected before any TOC goes in, and added last first, so the indexes still hold. Markers at the same
+        # place keep their order: the later one goes in first, and the earlier one ahead of it.
+        tocs = [(at, request, start, toc_entries(self.doc, request, self.paragraph_styles))
+                for at, request, start in self.tocs]
+        # python-hwpx makes a TOC in the first section only, and the document is written in the last.
+        if len(self.doc.sections) > 1 and any(headings for *_, headings in tocs):
+            raise ConversionError("구역이 둘 이상인 템플릿에는 차례를 넣을 수 없습니다")
+        # A TOC left out, with nothing to list, leaves what its place asked for to the paragraph there instead.
+        for at, _, start, headings in tocs:
+            if not headings:
+                self.page_starts.setdefault(at, _PageStart()).add(start)
         # Before the TOC goes in, while the indexes still hold. A break with nothing after it is dropped.
         paragraphs = self.doc.paragraphs
         for index, start in self.page_starts.items():
             if index < len(paragraphs):
                 start.apply(paragraphs[index])
 
-        # Collected before any TOC goes in, and added last first, so the indexes still hold. Markers at the same
-        # place keep their order: the later one goes in first, and the earlier one ahead of it.
-        tocs = [(at, request, start, toc_entries(self.doc, request, self.paragraph_styles))
-                for at, request, start in self.tocs]
         for at, request, start, headings in reversed(tocs):
             if headings:
                 add_toc(self.doc, at, request, headings, self.paragraph_styles)
@@ -935,6 +963,7 @@ def _auto_number(paragraph, before: str, number: int, num_type: str) -> None:
     ctrl.append(auto)
     after = text.makeelement(f"{_HP}t", {})
     after.text = rest
+    after.extend(list(text))  # a line break or tab in the title, with the text after it
     text.addnext(ctrl)
     ctrl.addnext(after)
 

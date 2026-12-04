@@ -244,3 +244,29 @@ def test_exchange_without_a_token(token_server):
 
     with pytest.raises(OSError, match="invalid_grant"):
         oauth._exchange(_server(f"http://127.0.0.1:{token_server.server_port}"), "old-code")
+
+
+def test_starting_sign_ins_does_not_sign_anyone_out(client, monkeypatch):
+    monkeypatch.setattr(oauth, "MAX_SESSIONS", 3)
+    _sign_in(client, monkeypatch)
+    signed_in = next(iter(oauth._sessions))
+    now = oauth.time.time()
+    for k in range(5):
+        monkeypatch.setattr(oauth.time, "time", lambda k=k: now + 1 + k)
+        TestClient(web.app).get("/login/gitlab", follow_redirects=False)
+
+    # The sessions that hold no token go first, though the user's is the one unused longest.
+    assert len(oauth._sessions) == 3 and signed_in in oauth._sessions
+
+
+def test_sign_in_must_be_finished_in_ten_minutes(client, monkeypatch):
+    monkeypatch.setattr(oauth, "_exchange", lambda server, code: ("user-token", 7200))
+    login = client.get("/login/gitlab", follow_redirects=False)
+    state = parse_qs(urlsplit(login.headers["location"]).query)["state"][0]
+    now = oauth.time.time()
+
+    monkeypatch.setattr(oauth.time, "time", lambda: now + oauth.LOGIN_TTL + 1)
+    back = client.get("/oauth/gitlab/callback", params={"code": "the-code", "state": state}, follow_redirects=False)
+
+    assert "login_error=" in back.headers["location"]
+    assert client.get("/auth").json()[0]["signed_in"] is False

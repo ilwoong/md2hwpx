@@ -93,7 +93,8 @@ def server_for(repo: str) -> _Server | None:
 
 def _session(request: Request) -> _Session | None:
     session = _sessions.get(request.cookies.get(COOKIE, ""))
-    if session is None or time.time() - session.used > SESSION_TTL:
+    # One that holds no token is a sign-in not finished, and lasts as long as one may take.
+    if session is None or time.time() - session.used > (SESSION_TTL if session.tokens else LOGIN_TTL):
         return None
     session.used = time.time()
     return session
@@ -104,9 +105,10 @@ def _new_session(response: Response) -> _Session:
     for sid, session in list(_sessions.items()):
         if now - session.used > (SESSION_TTL if session.tokens else LOGIN_TTL):
             del _sessions[sid]
-    # Anyone can start a sign-in, and each start is a session: they do not add up without end.
+    # Anyone can start a sign-in, and each start is a session: they do not add up without end. Those that
+    # hold no token go first, so starting sign-ins signs no one out.
     while len(_sessions) >= MAX_SESSIONS:
-        del _sessions[min(_sessions, key=lambda sid: _sessions[sid].used)]
+        del _sessions[min(_sessions, key=lambda sid: (bool(_sessions[sid].tokens), _sessions[sid].used))]
     sid = secrets.token_urlsafe(32)
     _sessions[sid] = session = _Session(now)
     response.set_cookie(COOKIE, sid, httponly=True, samesite="lax", secure=base_url().startswith("https://"))

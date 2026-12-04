@@ -421,6 +421,8 @@ def test_error_names_the_field_it_is_about():
     assert _field(client.post("/convert", data={"source": "files", "chapter_start": "0"}, files=[md])) == "chapter_start"
     template = ("template", ("t.hwpx", b"not a template"))
     assert _field(client.post("/convert", data={"source": "files"}, files=[md, template])) == "template"
+    template = ("template", ("t.hwpx", _zip({"word/document.xml": b"<w/>"})))  # a zip, but not HWPX
+    assert _field(client.post("/convert", data={"source": "files"}, files=[md, template])) == "template"
 
     archive = ("archive", ("docs.zip", _zip({"doc.md": "---\ndraft: true\n---\n# A\n"}), "application/zip"))
     assert _field(client.post("/convert", data={"source": "zip", "path": "none"}, files=[archive])) == "path"
@@ -478,3 +480,108 @@ def test_each_file_has_its_own_footnotes_and_link_definitions(tmp_path):
     assert notes == ["1첫 파일의 각주", "2둘째 파일의 각주"]  # each with its number
     # 2.md's definition names no image of 1.md: nothing outside the upload is read.
     assert len(doc.media.picture_references()) == 0
+
+
+def _convert_zip(archive: bytes, name: str = "docs.zip", **data):
+    return client.post("/convert", data={"source": "zip", **data}, files={"archive": (name, archive)})
+
+
+def test_zip_packed_another_way_than_deflate_is_refused():
+    # zipfile gives a bzip2 or LZMA entry out whole, however large, whatever is asked of it: the size limit
+    # on what a zip extracts to cannot hold for one.
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_LZMA) as zf:
+        zf.writestr("doc.md", "# A\n")
+
+    response = _convert_zip(buffer.getvalue())
+
+    assert _error(response) == "zip 을 Deflate 가 아닌 방식으로 압축해 쓸 수 없습니다: doc.md"
+    assert _field(response) == "archive"
+
+
+@pytest.mark.parametrize("entries, detail", [
+    ({"a": b"x", "a/b.md": b"# A\n"}, "zip 안의 경로가 올바르지 않습니다: a/b.md"),  # a file where a folder is
+    ({"doc.md": b"# A\n", "x/..": b"x"}, "zip 안의 경로가 올바르지 않습니다: x/.."),  # the folder itself
+    ({"doc.md": b"# A\n", "가" * 100 + ".png": b"x"}, "zip 안의 경로가 올바르지 않습니다: " + "가" * 100 + ".png"),
+])
+def test_zip_entries_that_cannot_be_files_are_refused(entries, detail):
+    assert _error(_convert_zip(_zip(entries))) == detail
+
+
+def test_zip_with_broken_data_is_refused():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("doc.md", "# 제목\n" * 1000)
+    archive = bytearray(buffer.getvalue())
+    start = 30 + len("doc.md")  # past the entry's header
+    archive[start : start + 8] = b"\xff" * 8
+
+    assert _error(_convert_zip(bytes(archive))).startswith("zip 파일을 열 수 없습니다")
+
+
+def test_zip_made_on_windows_with_backslashes_in_names(tmp_path):
+    archive = _zip({"docs\\guide.md": b"# A\n\n![](img/a.png)\n", "docs\\img\\a.png": _png()})
+
+    response = _convert_zip(archive)
+
+    assert _filename(response) == "guide.hwpx" and response.json()["warnings"] == []
+    assert len(_hwpx(response, tmp_path).media.picture_references()) == 1
+
+
+def test_path_of_the_root_itself_names_the_file_after_the_zip():
+    archive = _zip({"1.md": b"# A\n", "2.md": b"# B\n"})
+    assert _filename(_convert_zip(archive, "manual.zip", path=".")) == "manual.hwpx"
+
+
+def test_names_the_system_refuses_are_errors_of_the_request():
+    md = ("files", ("doc.md", b"# A\n", "text/markdown"))
+    long_name = ("files", ("가" * 100 + ".png", _png(), "image/png"))  # longer than a file name can be
+    assert _error(client.post("/convert", data={"source": "files"}, files=[md, long_name])).startswith("파일 이름이 올바르지 않습니다")
+    nul = ("files", ("doc.md", b"![](a%00.png)\n", "text/markdown"))
+    assert _error(client.post("/convert", data={"source": "files"}, files=[nul])) == "doc.md:1: 업로드한 폴더 밖의 이미지는 쓸 수 없습니다"
+    assert _error(client.post("/convert", data={"source": "git", "repo": "https://example.com/a\x00.git"})) == (
+        "git 저장소 주소는 http:// 또는 https:// 로 시작해야 합니다."
+    )
+
+
+def test_git_neither_asks_for_a_password_nor_waits_long(monkeypatch):
+    runs = []
+
+    def fake_run(command, **kwargs):
+        runs.append(kwargs)
+        (Path(command[-1]) / "guide.md").write_text("# 안내\n", encoding="utf-8")
+        return web.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(web.subprocess, "run", fake_run)
+    response = client.post("/convert", data={"source": "git", "repo": "https://example.com/manual.git"})
+
+    assert response.status_code == 200
+    assert runs[0]["env"]["GIT_TERMINAL_PROMPT"] == "0" and runs[0]["timeout"] == web.GIT_TIMEOUT == 120
+
+
+def test_symlink_in_a_repository_is_not_followed(tmp_path, monkeypatch):
+    def fake_run(command, **kwargs):
+        root = Path(command[-1])
+        (root / "guide.md").write_text("![](link.png)\n", encoding="utf-8")
+        os.symlink(web.INDEX.with_name("missing-image.png"), root / "link.png")  # to a file outside the repository
+        return web.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(web.subprocess, "run", fake_run)
+    response = client.post("/convert", data={"source": "git", "repo": "https://example.com/manual.git"})
+
+    # The link is gone before anything is read: its image is one that is not there.
+    assert response.json()["warnings"] == ["guide.md:1: 이미지 파일이 없어 대체 이미지를 넣었습니다: link.png"]
+
+
+def test_zip_limits(monkeypatch):
+    monkeypatch.setattr(web, "MAX_ZIP_FILES", 3)
+    many = _zip({f"{k}.md": b"# A\n" for k in range(4)})
+    assert _error(_convert_zip(many)) == "zip 안의 파일이 너무 많습니다 (최대 3개)."
+
+    # Within the limit as a zip, past it extracted.
+    monkeypatch.setattr(web, "MAX_UPLOAD", 2000)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("doc.md", "가" * 10000)
+    assert len(buffer.getvalue()) < 2000
+    assert _error(_convert_zip(buffer.getvalue()), 413).startswith("올린 파일이 너무 큽니다")

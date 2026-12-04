@@ -195,6 +195,15 @@ def _image_bytes(image_format: str) -> bytes:
     return data.getvalue()
 
 
+def _png_with_a_chunk_that_is_none() -> bytes:
+    """A PNG whose image data is cut short by a chunk no PNG has: Pillow reads the file's start as an image, and
+    raises a SyntaxError on reading it whole."""
+    data = bytearray(_image_bytes("PNG"))
+    at = data.index(b"IDAT")
+    data[at - 4 : at] = (100).to_bytes(4, "big")  # the chunk "ends" in the middle of its data
+    return bytes(data)
+
+
 def test_convert_broken_png_jpeg_gif_is_a_placeholder(tmp_path):
     # They start as their format does, so they look like images they are not.
     broken = {
@@ -202,6 +211,7 @@ def test_convert_broken_png_jpeg_gif_is_a_placeholder(tmp_path):
         "cut.png": _image_bytes("PNG")[:3000],
         "cut.jpg": _image_bytes("JPEG")[:1500],
         "junk.gif": b"GIF89a junk",
+        "chunk.png": _png_with_a_chunk_that_is_none(),
     }
     for name, data in broken.items():
         (tmp_path / name).write_bytes(data)
@@ -216,7 +226,18 @@ def test_convert_broken_png_jpeg_gif_is_a_placeholder(tmp_path):
     convert(md, TEMPLATE, out)
 
     # A whole one goes in as it is.
-    assert _embedded(out) == [MISSING_IMAGE.read_bytes()] * 4 + [_image_bytes("JPEG")]
+    assert _embedded(out) == [MISSING_IMAGE.read_bytes()] * 5 + [_image_bytes("JPEG")]
+
+
+def test_convert_image_the_system_cannot_read_is_a_placeholder(tmp_path):
+    md = tmp_path / "long.md"
+    md.write_text(f"![]({'a' * 300}.png)\n", encoding="utf-8")  # longer than a file name can be
+    out = tmp_path / "long.hwpx"
+
+    assert [why for _, _, why in unusable_images(md.read_text(encoding="utf-8"), tmp_path)] == ["이미지 파일을 읽을 수 없어"]
+    convert(md, TEMPLATE, out)
+
+    assert _embedded(out) == [MISSING_IMAGE.read_bytes()]
 
 
 SVG =b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>'

@@ -12,12 +12,14 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import zlib
 from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from hwpx.errors import HwpxError
+from hwpx.opc.package import HwpxPackageError
 
 from md2hwpx import oauth
 from md2hwpx.cli import CONVERSION_ERRORS, NoInputFiles, chapter_number, convert_input, input_files
@@ -33,8 +35,8 @@ MAX_UPLOAD = int(os.environ.get("MD2HWPX_MAX_UPLOAD_MB", "").strip() or 50) * 10
 MAX_ZIP_FILES = 2000
 GIT_TIMEOUT = 120  # seconds
 # Only http(s), http for repositories on a closed network: file://, ssh and local paths would let a request
-# read the server's own files.
-_REPO = re.compile(r"https?://[^\s]+")
+# read the server's own files. No control character: git cannot be given a NUL.
+_REPO = re.compile(r"https?://[^\s\x00-\x1f\x7f]+")
 _REF = re.compile(r"[\w][\w./-]*")
 _COMMIT = re.compile(r"[0-9a-fA-F]{40}")
 # What may be a commit's abbreviated hash, which a server will not fetch: only a failed ref is taken for one,
@@ -78,7 +80,10 @@ def _about(field: str):
 
 
 def _inside(path: Path, root: Path) -> bool:
-    return path.resolve().is_relative_to(root)
+    try:
+        return path.resolve().is_relative_to(root)
+    except ValueError:  # a NUL in it: a path of no file
+        return False
 
 
 def _save_files(files: list[UploadFile], root: Path, budget: _Budget) -> str:
@@ -89,19 +94,23 @@ def _save_files(files: list[UploadFile], root: Path, budget: _Budget) -> str:
         name = Path(upload.filename or "").name
         if name in ("", ".", ".."):
             raise HTTPException(400, f"파일 이름이 올바르지 않습니다: {upload.filename}")
-        budget.copy(upload.file, root / name)
+        try:
+            budget.copy(upload.file, root / name)
+        except OSError:  # a name longer than a file's can be
+            raise HTTPException(400, f"파일 이름이 올바르지 않습니다: {upload.filename}") from None
     return next((Path(f.filename).stem for f in files if f.filename.endswith(".md")), "document")
 
 
 def _zip_name(info: zipfile.ZipInfo) -> str:
     """The entry's name. Without the UTF-8 flag zipfile reads it as cp437, but a zip made on Korean
-    Windows holds cp949."""
-    if info.flag_bits & 0x800:
-        return info.filename
-    try:
-        return info.filename.encode("cp437").decode("cp949")
-    except UnicodeError:
-        return info.filename
+    Windows holds cp949. Some Windows tools part its folders with "\\"."""
+    name = info.filename
+    if not info.flag_bits & 0x800:
+        try:
+            name = name.encode("cp437").decode("cp949")
+        except UnicodeError:
+            pass
+    return name.replace("\\", "/")
 
 
 def _extract_zip(upload: UploadFile | None, root: Path, work: Path, budget: _Budget) -> str:
@@ -116,13 +125,21 @@ def _extract_zip(upload: UploadFile | None, root: Path, work: Path, budget: _Bud
             if len(entries) > MAX_ZIP_FILES:
                 raise HTTPException(400, f"zip 안의 파일이 너무 많습니다 (최대 {MAX_ZIP_FILES}개).")
             for info in entries:
+                # zipfile gives a bzip2 or LZMA entry out whole, however much is asked for: the budget, which
+                # counts what it is given, would come too late.
+                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise HTTPException(400, f"zip 을 Deflate 가 아닌 방식으로 압축해 쓸 수 없습니다: {_zip_name(info)}")
                 target = root / _zip_name(info)
                 if not _inside(target, root):
                     raise HTTPException(400, f"zip 안의 경로가 올바르지 않습니다: {_zip_name(info)}")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(info) as source:
-                    budget.copy(source, target)
-    except (zipfile.BadZipFile, RuntimeError):  # RuntimeError: an encrypted entry
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info) as source:
+                        budget.copy(source, target)
+                except OSError:  # a file where a folder of the name is, the folder itself, a name too long
+                    raise HTTPException(400, f"zip 안의 경로가 올바르지 않습니다: {_zip_name(info)}") from None
+    # RuntimeError: an encrypted entry. zlib.error: data that is not what Deflate writes.
+    except (zipfile.BadZipFile, RuntimeError, zlib.error):
         raise HTTPException(400, "zip 파일을 열 수 없습니다 (암호가 걸린 zip 은 쓸 수 없습니다).") from None
     archive.unlink()
     return Path(upload.filename).stem
@@ -197,10 +214,11 @@ def _input_path(root: Path, path: str, name: str) -> tuple[Path, str]:
     *path* is relative to *root*. Without it, the root's only .md file, or else the root folder (its .md
     files in name order, as the command line takes a folder).
     """
-    if path:
-        target = root / path
-        if not _inside(target, root) or not target.exists():
-            raise _error(f"변환할 경로가 없습니다: {path}", "path")
+    target = root / path
+    if path and not (_inside(target, root) and target.exists()):
+        raise _error(f"변환할 경로가 없습니다: {path}", "path")
+    # "." is the root, as no path is: its name is the temporary folder's, not the upload's.
+    if path and target.resolve() != root:
         target = target.resolve()
         return target, (target.stem if target.is_file() else target.name)
     entries = list(root.iterdir())
@@ -320,7 +338,7 @@ def convert(
             # Paths in the message are the request's temporary folder: show them from the upload's root.
             message = str(error).replace(f"{root}/", "").replace(f"{work}/", "")
             # An uploaded template that is not HWPX. Anything else is about the documents, and names their lines.
-            if template_path != DEFAULT_TEMPLATE and isinstance(error, (HwpxError, zipfile.BadZipFile)):
+            if template_path != DEFAULT_TEMPLATE and isinstance(error, (HwpxError, HwpxPackageError, zipfile.BadZipFile)):
                 raise _error(message, "template") from None
             raise HTTPException(400, message) from None
         data = output.read_bytes()

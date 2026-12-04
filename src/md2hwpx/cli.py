@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fnmatch
 import os
 import re
@@ -14,23 +15,27 @@ from pathlib import Path
 from typing import NamedTuple
 
 from hwpx.errors import HwpxError
+from hwpx.opc.package import HwpxPackageError
 
 from md2hwpx.convert import DEFAULT_TEMPLATE, convert_markdown, paragraph_styles
 from md2hwpx.diagram import DiagramError, render_diagrams
 from md2hwpx.source import (
     ConversionError, caption_numbering, column_problems, footnote_leftovers, is_draft, marker_problems, marker_typos,
-    old_markers, read_markdown, references, unknown_styles, unsupported_math, unusable_images,
+    old_markers, read_markdown, read_text, references, unclosed_comments, unknown_styles, unsupported_math,
+    unusable_images,
 )
 
 # Why a "[@name]" reference was left as written (see convert_markdown), as a Korean clause.
 _UNRESOLVED = {"missing": "없어", "duplicate": "여럿이라"}
-# What convert_input raises for an input it cannot convert. BadZipFile: a template that is not HWPX (a zip).
-CONVERSION_ERRORS = (OSError, DiagramError, HwpxError, ConversionError, zipfile.BadZipFile)
+# What convert_input raises for an input it cannot convert. A template that is not HWPX: BadZipFile if it is
+# not a zip, HwpxPackageError if it is one of something else.
+CONVERSION_ERRORS = (OSError, DiagramError, HwpxError, HwpxPackageError, ConversionError, zipfile.BadZipFile)
 
 
 def _natural_key(path: Path) -> list:
     # "2.md" before "10.md": digit runs compare as numbers.
-    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", path.name)]
+    # isdecimal: "²" and "①" are digits too, but not ones "\d" splits at or int() reads.
+    return [int(part) if part.isdecimal() else part.lower() for part in re.split(r"(\d+)", path.name)]
 
 
 class NoInputFiles(FileNotFoundError):
@@ -83,9 +88,9 @@ def _warnings(md: Path, styles: set[str], unresolved: dict[str, str]) -> list[Co
     unusable_images), styles the template lacks that custom-style divs or [TOC] name (see unknown_styles),
     "[cols: ...]" comments that set no widths (see column_problems), comment markers left out (see marker_problems),
     lines that look like marker lines but stay text (see marker_typos), marker lines going away (see old_markers),
-    what footnotes leave out (see footnote_leftovers), math left as text (see unsupported_math) and the
+    comments nothing closes (see unclosed_comments), what footnotes leave out (see footnote_leftovers), math left as text (see unsupported_math) and the
     references left as written, *unresolved* (see convert_markdown)."""
-    markdown = md.read_text(encoding="utf-8")
+    markdown = read_text(md)
     found = [
         ConversionWarning(md, line, f"{why} 대체 이미지를 넣었습니다", image)
         for line, image, why in unusable_images(markdown, md.parent)
@@ -109,6 +114,10 @@ def _warnings(md: Path, styles: set[str], unresolved: dict[str, str]) -> list[Co
     found += [
         ConversionWarning(md, line, f"표기({text})는 없어질 표기입니다. {marker} 로 바꾸세요")
         for line, text, marker in old_markers(markdown)
+    ]
+    found += [
+        ConversionWarning(md, line, "주석(<!--)을 닫는 --> 가 없어 그 뒤를 넣지 않았습니다")
+        for line in unclosed_comments(markdown)
     ]
     found += [ConversionWarning(md, line, f"각주 안의 {what} 넣지 않았습니다") for line, what in footnote_leftovers(markdown)]
     found += [
@@ -148,7 +157,8 @@ def convert_input(
 def _output_path(input_path: Path, output: str | None) -> Path:
     """Where to save: "<input name>.hwpx" in *output* if it is a folder (or the current folder
     if it is omitted), else *output*; numbered "-1", "-2", ... so no existing file is overwritten.
-    An *output* ending in "/" is a folder, made with its parents if it is not there yet."""
+    An *output* ending in "/" is a folder, made with its parents if it is not there yet; any other is an
+    error if its folder is not there, before the conversion rather than at the end of it."""
     name = (input_path.resolve().name if input_path.is_dir() else input_path.stem) + ".hwpx"
     if output is None:
         path = Path(name)
@@ -159,6 +169,8 @@ def _output_path(input_path: Path, output: str | None) -> Path:
             path.mkdir(parents=True, exist_ok=True)
         if path.is_dir():
             path = path / name
+        elif not path.parent.is_dir():
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path.parent))
     candidate, number = path, 0
     while candidate.exists():
         number += 1
@@ -183,7 +195,11 @@ def _chapter_number(value: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="md2hwpx", description="Markdown 파일을 HWPX 파일로 변환한다.")
+    # allow_abbrev: md2hwpx.sh and md2hwpx-standalone.sh read the paths off the options as written in full,
+    # and would not mount the folder of a path given to "--out".
+    parser = argparse.ArgumentParser(
+        prog="md2hwpx", description="Markdown 파일을 HWPX 파일로 변환한다.", allow_abbrev=False
+    )
     parser.add_argument("input", type=Path, help="변환할 Markdown 파일, 또는 .md 파일들이 있는 폴더")
     parser.add_argument(
         "-o", "--output",
@@ -218,6 +234,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         output = _output_path(args.input, args.output)
         warnings = convert_input(args.input, template, output, args.include_draft, args.include, args.chapter_start)
+        # python-hwpx saves through a temporary file only its owner can read: readable as the umask allows.
+        umask = os.umask(0)
+        os.umask(umask)
+        output.chmod(0o666 & ~umask)
     except CONVERSION_ERRORS as error:
         if isinstance(error, NoInputFiles) and error.reason == "draft":
             error = f"{error.what} (포함하려면 --include-draft): {error.path}"

@@ -219,7 +219,14 @@ python3 md2hwpx-remote.py docs/guide.md -t my-template.hwpx --chapter-start 2</p
   const chosen = document.getElementById("chosen");
   form.files.addEventListener("change", () => {
     const files = [...form.files.files];
-    const names = (isMarkdown) => files.map((f) => f.name).filter((name) => name.endsWith(".md") === isMarkdown).sort();
+    // In the order the conversion joins them (cli.py: _natural_key): digit runs as numbers, upper and lower case alike.
+    const key = (name) => name.split(/(\d+)/).map((part, k) => (k % 2 ? Number(part) : part.toLowerCase()));
+    const inOrder = (a, b) => {
+      const [x, y] = [key(a), key(b)];
+      const k = x.findIndex((part, at) => part !== y[at]);
+      return k < 0 ? x.length - y.length : y[k] === undefined || x[k] > y[k] ? 1 : -1;
+    };
+    const names = (isMarkdown) => files.map((f) => f.name).filter((name) => name.endsWith(".md") === isMarkdown).sort(inOrder);
     const md = names(true);
     const images = names(false);
     const mb = files.reduce((sum, f) => sum + f.size, 0) / 1024 / 1024;

@@ -8,7 +8,20 @@
 # exists, else the template that comes with the code.
 set -eu
 
-repo=$(cd "$(dirname "$0")" && pwd)
+# Where this script is, even when it was found through PATH (then $0 has no slash) or is a symlink:
+# the code is the repository's beside the file itself.
+case $0 in
+    */*) self=$0 ;;
+    *) self=$(command -v "$0") || self=$0 ;;  # run as "sh md2hwpx.sh": in the current folder
+esac
+while [ -L "$self" ]; do
+    target=$(readlink "$self") || break
+    case $target in
+        /*) self=$target ;;
+        *) self=$(dirname -- "$self")/$target ;;
+    esac
+done
+repo=$(cd -P -- "$(dirname -- "$self")" && pwd)
 
 # The paths among the arguments, as argparse reads them.
 input= output= template= want=
@@ -34,10 +47,16 @@ done
 # The folders to mount, one a line, each once. A folder that does not exist is left out, or Docker
 # would make it (as root); md2hwpx then says what is missing.
 work=$(pwd -P)
-mounts="$work
+if [ "$work" = / ]; then
+    # "/" is not a valid bind source or target ("/:/"); the container's own / serves as well.
+    mounts=
+else
+    mounts="$work
 "
+fi
 add() {
     real=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 0
+    [ "$real" != / ] || return 0
     case $mounts in *"
 $real
 "*|"$real

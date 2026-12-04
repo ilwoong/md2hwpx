@@ -153,6 +153,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.template and not args.template.is_file():
         print(f"md2hwpx-remote: 템플릿 파일이 없습니다: {args.template}", file=sys.stderr)
         return 1
+    # Before anything is sent: the conversion would be lost on a folder that is not there.
+    output = output_path(args.input, args.output)
+    if not output.parent.is_dir():
+        print(f"md2hwpx-remote: 저장할 폴더가 없습니다: {output.parent}", file=sys.stderr)
+        return 1
     root, files, path = collect(args.input)
     fields = {"source": "zip", "path": path, "include": ",".join(args.include),
               "include_draft": "true" if args.include_draft else "false", "chapter_start": args.chapter_start or ""}
@@ -164,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             result = json.load(response)  # the file in base64 and the warnings
+        hwpx, warnings = base64.b64decode(result["hwpx"]), result["warnings"]
     except urllib.error.HTTPError as error:
         try:
             detail = json.load(error)["detail"]
@@ -174,9 +180,11 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as error:  # URLError, a timeout
         print(f"md2hwpx-remote: 웹 서비스에 연결하지 못했습니다 ({args.server}): {error}", file=sys.stderr)
         return 1
-    output = output_path(args.input, args.output)
-    output.write_bytes(base64.b64decode(result["hwpx"]))
-    for warning in result["warnings"]:
+    except (ValueError, KeyError, TypeError):  # not the service's answer: a proxy's sign-in page, say
+        print(f"md2hwpx-remote: 웹 서비스의 응답을 읽을 수 없습니다 ({args.server})", file=sys.stderr)
+        return 1
+    output.write_bytes(hwpx)
+    for warning in warnings:
         print(f"md2hwpx-remote: 경고: {warning}", file=sys.stderr)
     print(output)
     return 0
